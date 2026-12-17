@@ -1,4 +1,4 @@
-"""HTTP server for deterministic Mock LLM (FastAPI with stdlib fallback)."""
+﻿"""HTTP server for deterministic Mock LLM (FastAPI with stdlib fallback)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from infra.mock_llm.engine import MockLLMEngine
+
+try:
+    from fastapi import FastAPI, Header, Request
+    from fastapi.responses import JSONResponse, StreamingResponse
+except ImportError:
+    pass
 
 engine = MockLLMEngine()
 
@@ -161,3 +167,4 @@ if __name__ == "__main__":
     else:
         server = create_stdlib_server(host="0.0.0.0", port=port)
         server.serve_forever()
+
