@@ -1,0 +1,16 @@
+{
+  "providers": {
+    "openai": {
+      "keys": [
+        {
+          "value": "sk-mock-local-dev",
+          "models": ["mock-fast", "mock-reasoning", "mock-fallback", "mock-embed"],
+          "weight": 1.0
+        }
+      ],
+      "network_config": {
+        "base_url": "http://mock-llm:8000/v1"
+      }
+    }
+  }
+}

@@ -1,0 +1,57 @@
+model_list:
+  - model_name: fast-tier
+    litellm_params:
+      model: openai/mock-fast
+      api_base: http://mock-llm:8000/v1
+      api_key: sk-mock-local-dev
+      rpm: 600
+      input_cost_per_token: 0.00000015
+      output_cost_per_token: 0.0000006
+
+  - model_name: reasoning-tier
+    litellm_params:
+      model: openai/mock-reasoning
+      api_base: http://mock-llm:8000/v1
+      api_key: sk-mock-local-dev
+      rpm: 300
+      input_cost_per_token: 0.0000025
+      output_cost_per_token: 0.0000100
+
+  - model_name: fallback-tier
+    litellm_params:
+      model: openai/mock-fallback
+      api_base: http://mock-llm:8000/v1
+      api_key: sk-mock-local-dev
+      rpm: 600
+      input_cost_per_token: 0.0000005
+      output_cost_per_token: 0.0000015
+
+  - model_name: embed-tier
+    litellm_params:
+      model: openai/mock-embed
+      api_base: http://mock-llm:8000/v1
+      api_key: sk-mock-local-dev
+      input_cost_per_token: 0.00000002
+
+litellm_settings:
+  drop_params: true
+  cache: true
+  cache_params:
+    type: redis
+    host: os.environ/REDIS_HOST
+    port: os.environ/REDIS_PORT
+    ttl: 3600
+  num_retries: 1
+  request_timeout: 30
+  fallbacks:
+    - reasoning-tier: ["fallback-tier"]
+
+router_settings:
+  routing_strategy: simple-shuffle
+  allowed_fails: 1
+  cooldown_time: 15
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
+  store_model_in_db: true
