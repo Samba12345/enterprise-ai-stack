@@ -53,7 +53,8 @@ test:
 	@if $(PYTHON) -m pytest --version >/dev/null 2>&1; then \
 		$(PYTHON) -m pytest -v; \
 	else \
-		$(PYTHON) -m unittest discover -s infra/mock_llm -t . -p "test_*.py" -v; \
+		$(PYTHON) -m unittest discover -s infra -t . -p "test_*.py" -v && \
+		$(PYTHON) -m unittest discover -s stack -t . -p "test_*.py" -v; \
 	fi
 
 lint:
