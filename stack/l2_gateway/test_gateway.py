@@ -77,6 +77,13 @@ class TestL2Gateway(unittest.TestCase):
         self.assertEqual(second.cost_usd, 0.0)
         self.assertLess(second.duration_ms, 50.0)
 
+        cross_tenant = self.gateway.complete(
+            [{"role": "user", "content": "Steps to configure retry timeout CODE-504 policy"}],
+            tier="fast",
+            tenant_id="tenant-b",
+        )
+        self.assertFalse(cross_tenant.cache_hit)
+
     def test_circuit_breaker_failover_on_503(self) -> None:
         server_engine.set_fault("mock-reasoning", status_code=503, enabled=True)
         res = self.gateway.complete(

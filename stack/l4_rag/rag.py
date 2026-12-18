@@ -16,7 +16,7 @@ from stack.l3_guardrails.scanners import RetrievalChunk
 from stack.l4_rag.parser import parse_document
 from stack.l4_rag.reranker import CrossEncoderReranker, RankedChunk
 from stack.l9_telemetry import conventions as conv
-from stack.l9_telemetry.telemetry import TelemetryManager, get_telemetry
+from stack.l9_telemetry.telemetry import TelemetryManager, get_telemetry, safe_telemetry_preview
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -193,7 +193,7 @@ class HybridRAGStore:
             layer="L4",
             span_kind="RETRIEVER",
             attributes={
-                conv.INPUT_VALUE: query[:200],
+                conv.INPUT_VALUE: safe_telemetry_preview(query),
                 conv.FINOPS_USER_ROLE: user_role,
                 "ai_stack.backend": "postgres" if self._pg_available else "in_memory",
             },

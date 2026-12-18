@@ -1,3 +1,9 @@
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   # ---------------------------------------------------------------------------
   # L4 / L5 / L7 / L2 Consolidated Data Plane (PostgreSQL + pgvector)
@@ -5,6 +11,9 @@ services:
   postgres:
     image: pgvector/pgvector:pg16
     container_name: ai-stack-postgres
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: 1g
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-ai_stack}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ai_stack_dev_password}
@@ -26,7 +35,10 @@ services:
   redis:
     image: redis:7.4.1-alpine
     container_name: ai-stack-redis
-    command: ["redis-server", "--appendonly", "yes"]
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: 512m
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "384mb", "--maxmemory-policy", "allkeys-lru"]
     ports:
       - "6379:6379"
     volumes:
@@ -38,13 +50,16 @@ services:
       retries: 10
 
   # ---------------------------------------------------------------------------
-  # L1 Deterministic Mock LLM & Embedding Server (Zero-Config Offline Mode)
+  # L1 Deterministic Mock LLM & Embedding Server (Local Dev / CI Only)
   # ---------------------------------------------------------------------------
   mock-llm:
     build:
       context: .
       dockerfile: infra/mock_llm/Dockerfile
     container_name: ai-stack-mock-llm
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: 256m
     environment:
       MOCK_LLM_PORT: "8000"
     ports:
@@ -56,11 +71,14 @@ services:
       retries: 10
 
   # ---------------------------------------------------------------------------
-  # L2 AI Gateway & FinOps (Strictly Version-Pinned LiteLLM Proxy)
+  # L2 AI Gateway & FinOps (Version-Pinned LiteLLM Proxy)
   # ---------------------------------------------------------------------------
   litellm:
     image: ghcr.io/berriai/litellm:main-v1.55.10
     container_name: ai-stack-litellm
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: 1g
     command: ["--config", "/app/config.yaml", "--port", "4000"]
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-ai_stack}:${POSTGRES_PASSWORD:-ai_stack_dev_password}@postgres:5432/${POSTGRES_DB:-ai_stack}
@@ -91,6 +109,9 @@ services:
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.114.0
     container_name: ai-stack-otel-collector
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: 512m
     command: ["--config=/etc/otelcol-contrib/config.yaml"]
     volumes:
       - ./infra/otel/otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
@@ -99,47 +120,78 @@ services:
       - "4318:4318"
       - "8889:8889"
     depends_on:
-      - tempo
-      - loki
+      tempo:
+        condition: service_healthy
+      loki:
+        condition: service_healthy
 
   tempo:
     image: grafana/tempo:2.6.1
     container_name: ai-stack-tempo
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: 512m
     command: ["-config.file=/etc/tempo.yaml"]
     volumes:
       - ./infra/tempo/tempo.yaml:/etc/tempo.yaml:ro
       - tempodata:/var/tempo
     ports:
       - "3200:3200"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3200/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   prometheus:
     image: prom/prometheus:v2.55.1
     container_name: ai-stack-prometheus
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: 512m
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--web.enable-remote-write-receiver"
+      - "--storage.tsdb.retention.time=15d"
     volumes:
       - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - promdata:/prometheus
     ports:
       - "9090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   loki:
     image: grafana/loki:3.3.0
     container_name: ai-stack-loki
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: 512m
     command: ["-config.file=/etc/loki/local-config.yaml"]
     volumes:
       - lokidata:/loki
     ports:
       - "3100:3100"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3100/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   grafana:
     image: grafana/grafana:11.3.1
     container_name: ai-stack-grafana
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: 512m
     environment:
-      GF_AUTH_ANONYMOUS_ENABLED: "true"
-      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
-      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_ANONYMOUS_ENABLED: ${GRAFANA_ANONYMOUS_ENABLED:-true}
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
       GF_FEATURE_TOGGLES_ENABLE: traceqlEditor
     ports:
       - "${GRAFANA_PORT:-3000}:3000"
@@ -148,16 +200,27 @@ services:
       - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafanadata:/var/lib/grafana
     depends_on:
-      - prometheus
-      - tempo
-      - loki
+      prometheus:
+        condition: service_healthy
+      tempo:
+        condition: service_healthy
+      loki:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   # ---------------------------------------------------------------------------
-  # Optional Profile: Go-based Bifrost Gateway (Swap via GATEWAY_URL=http://localhost:4001/v1)
+  # Optional Profile: Go-based Bifrost Gateway (GATEWAY_URL=http://localhost:4001/v1)
   # ---------------------------------------------------------------------------
   bifrost:
     image: maximhq/bifrost:v1.0.14
     container_name: ai-stack-bifrost
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: 512m
     profiles: ["bifrost"]
     ports:
       - "4001:8080"
@@ -168,14 +231,13 @@ services:
         condition: service_healthy
 
   # ---------------------------------------------------------------------------
-  # Optional Profile: Production GPU Serving (vLLM default; 1-line swap for SGLang)
-  # To swap to SGLang, replace image & command with:
-  #   image: lmsysorg/sglang:v0.4.0
-  #   command: ["python3", "-m", "sglang.launch_server", "--model-path", "Qwen/Qwen2.5-7B-Instruct", "--host", "0.0.0.0", "--port", "8000"]
+  # Optional Profile: GPU Serving (vLLM default; swap image/command for SGLang)
   # ---------------------------------------------------------------------------
   vllm:
     image: vllm/vllm-openai:v0.6.4.post1
     container_name: ai-stack-vllm
+    restart: unless-stopped
+    logging: *default-logging
     profiles: ["vllm"]
     command: ["--model", "Qwen/Qwen2.5-7B-Instruct", "--host", "0.0.0.0", "--port", "8000"]
     ports:

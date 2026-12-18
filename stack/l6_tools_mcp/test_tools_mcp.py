@@ -108,6 +108,14 @@ class TestL6ToolsMCP(unittest.TestCase):
         self.assertTrue(second.deduplicated)
         self.assertEqual(second.result["record"]["version"], 3)
 
+        conflicting = self.registry.execute(
+            "execute_action",
+            {**args, "action": "reject"},
+            user_role="operator",
+        )
+        self.assertFalse(conflicting.ok)
+        self.assertIn("different parameters", conflicting.error)
+
     def test_a2a_card_and_delegation(self) -> None:
         a2a = A2AClientStub(telemetry=self.telemetry)
         card = a2a.get_agent_card()

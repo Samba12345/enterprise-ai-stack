@@ -13,7 +13,12 @@ from enum import Enum
 from typing import Any, Protocol
 
 from stack.l9_telemetry import conventions as conv
-from stack.l9_telemetry.telemetry import TelemetryManager, estimate_cost_usd, get_telemetry
+from stack.l9_telemetry.telemetry import (
+    TelemetryManager,
+    estimate_cost_usd,
+    get_telemetry,
+    safe_telemetry_preview,
+)
 
 
 class InferenceProvider(str, Enum):
@@ -233,7 +238,7 @@ class OpenAICompatibleClient:
                 conv.GEN_AI_SYSTEM: self.config.provider.value,
                 conv.GEN_AI_REQUEST_MODEL: target_model,
                 conv.GEN_AI_REQUEST_TEMPERATURE: temperature,
-                conv.INPUT_VALUE: str(messages[-1].get("content", ""))[:200] if messages else "",
+                conv.INPUT_VALUE: safe_telemetry_preview(str(messages[-1].get("content", ""))) if messages else "",
             },
         ) as span:
             t0 = time.perf_counter()
@@ -269,7 +274,7 @@ class OpenAICompatibleClient:
             span.attributes[conv.INFERENCE_TPOT_MS] = tpot_ms
             span.attributes[conv.FINOPS_COST_USD] = cost_usd
             span.attributes[conv.GATEWAY_CACHE_HIT] = cache_hit
-            span.attributes[conv.OUTPUT_VALUE] = content[:200]
+            span.attributes[conv.OUTPUT_VALUE] = safe_telemetry_preview(content)
 
             self.telemetry.record_llm_usage(
                 model=resp_model,

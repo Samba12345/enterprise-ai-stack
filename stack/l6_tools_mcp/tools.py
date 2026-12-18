@@ -2,21 +2,27 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from stack.l4_rag.rag import HybridRAGStore
 from stack.l9_telemetry import conventions as conv
-from stack.l9_telemetry.telemetry import TelemetryManager, get_telemetry
+from stack.l9_telemetry.telemetry import TelemetryManager, get_telemetry, safe_telemetry_preview
 
 DEFAULT_MUTATE_ROLES = frozenset({"operator", "privileged", "admin"})
 
 
 class ToolAuthorizationError(PermissionError):
     """Raised when a user role lacks permission for a mutating tool."""
+
+
+class IdempotencyConflictError(ValueError):
+    """Raised when an idempotency_key is reused with mismatched request parameters."""
 
 
 @dataclass
@@ -53,13 +59,15 @@ class ToolRegistry:
     telemetry: TelemetryManager | None = None
     database_url: str = ""
     mutate_roles: frozenset[str] = DEFAULT_MUTATE_ROLES
+    max_idempotency_entries: int = 1024
     records: dict[str, dict[str, Any]] = field(
         default_factory=lambda: {
             "REC-1001": {"id": "REC-1001", "status": "active", "owner": "unit-a", "version": 1},
             "REC-4042": {"id": "REC-4042", "status": "pending", "owner": "unit-b", "version": 2},
         }
     )
-    _idempotency_cache: dict[str, dict[str, Any]] = field(default_factory=dict)
+    _idempotency_cache: dict[str, tuple[str, dict[str, Any]]] = field(default_factory=dict)
+    _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.telemetry is None:
@@ -126,10 +134,11 @@ class ToolRegistry:
         ]
 
     def get_record(self, record_id: str) -> dict[str, Any]:
-        rec = self.records.get(record_id.upper())
-        if rec is None:
-            return {"found": False, "record_id": record_id}
-        return {"found": True, "record": dict(rec)}
+        with self._lock:
+            rec = self.records.get(record_id.upper())
+            if rec is None:
+                return {"found": False, "record_id": record_id}
+            return {"found": True, "record": dict(rec)}
 
     def search_knowledge(self, query: str, *, user_role: str = "member", top_k: int = 3) -> dict[str, Any]:
         if self.rag_store is None:
@@ -161,34 +170,53 @@ class ToolRegistry:
             raise ToolAuthorizationError(
                 f"Role '{user_role}' is not authorized to invoke mutating tool 'execute_action'"
             )
-        if not idempotency_key:
-            raise ValueError("idempotency_key is required for mutating actions")
-
-        if idempotency_key in self._idempotency_cache:
-            cached = dict(self._idempotency_cache[idempotency_key])
-            cached["deduplicated"] = True
-            return cached
+        if not idempotency_key or len(idempotency_key) > 128:
+            raise ValueError("idempotency_key must be between 1 and 128 characters")
+        if not target_id or len(target_id) > 128:
+            raise ValueError("target_id must be between 1 and 128 characters")
 
         key = target_id.upper()
-        existing = self.records.get(key) or {"id": key, "status": "created", "version": 0}
-        updated = dict(existing)
-        updated["status"] = str((payload or {}).get("status") or action or "applied")
-        updated["version"] = int(updated.get("version", 0)) + 1
-        updated["updated_at"] = datetime.now(timezone.utc).isoformat()
-        if payload:
-            updated["last_payload"] = dict(payload)
-        self.records[key] = updated
+        req_digest = hashlib.sha256(
+            json.dumps(
+                {"target_id": key, "action": action, "payload": payload or {}},
+                sort_keys=True,
+                default=str,
+            ).encode("utf-8")
+        ).hexdigest()
 
-        result = {
-            "status": "applied",
-            "target_id": key,
-            "action": action,
-            "idempotency_key": idempotency_key,
-            "record": updated,
-            "deduplicated": False,
-        }
-        self._idempotency_cache[idempotency_key] = dict(result)
-        return result
+        with self._lock:
+            if idempotency_key in self._idempotency_cache:
+                prev_digest, prev_result = self._idempotency_cache[idempotency_key]
+                if prev_digest != req_digest:
+                    raise IdempotencyConflictError(
+                        f"Idempotency key '{idempotency_key}' was already used with different parameters"
+                    )
+                cached = dict(prev_result)
+                cached["deduplicated"] = True
+                return cached
+
+            existing = self.records.get(key) or {"id": key, "status": "created", "version": 0}
+            updated = dict(existing)
+            updated["status"] = str((payload or {}).get("status") or action or "applied")
+            updated["version"] = int(updated.get("version", 0)) + 1
+            updated["updated_at"] = datetime.now(timezone.utc).isoformat()
+            if payload:
+                updated["last_payload"] = dict(payload)
+            self.records[key] = updated
+
+            result = {
+                "status": "applied",
+                "target_id": key,
+                "action": action,
+                "idempotency_key": idempotency_key,
+                "record": updated,
+                "deduplicated": False,
+            }
+            if len(self._idempotency_cache) >= self.max_idempotency_entries:
+                oldest_key = next(iter(self._idempotency_cache))
+                self._idempotency_cache.pop(oldest_key, None)
+            self._idempotency_cache[idempotency_key] = (req_digest, dict(result))
+            return result
 
     def execute(
         self,
@@ -205,7 +233,7 @@ class ToolRegistry:
             attributes={
                 conv.TOOL_NAME: tool_name,
                 conv.FINOPS_USER_ROLE: user_role,
-                conv.INPUT_VALUE: json.dumps(arguments)[:200],
+                conv.INPUT_VALUE: safe_telemetry_preview(json.dumps(arguments, default=str)),
             },
         ) as span:
             try:

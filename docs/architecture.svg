@@ -101,7 +101,7 @@
   </text>
   <rect x="145" y="441" width="554" height="19" rx="4" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1" />
   <text x="422" y="454" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="600" fill="#92400E">
-    Auto-failover on 503  &#8594;  Mock LLM (dev $0) | vLLM / SGLang (GPU) | Ollama | Cloud APIs
+    Auto-failover on 503  &#8594;  Mock LLM (local CI) | vLLM / SGLang (GPU) | Ollama | Cloud APIs
   </text>
 
   <!-- Step 4: L6 Tools & HITL -->
@@ -195,7 +195,7 @@
   <!-- Bottom Single Data Plane -->
   <rect x="36" y="638" width="1048" height="98" rx="12" fill="#E2E8F0" stroke="#334155" stroke-width="2" />
   <text x="54" y="660" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#0F172A">
-    SINGLE CONSOLIDATED DATA PLANE  (Zero extra databases to manage)
+    CONSOLIDATED DATA PLANE  (RAG, Temporal Memory, Checkpoints, Budgets &amp; Cache)
   </text>
 
   <rect x="52" y="670" width="710" height="52" rx="8" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.8" />

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -104,6 +105,7 @@ def _cosine_similarity(a: list[float], b: list[float]) -> float:
 
 @dataclass
 class _CacheEntry:
+    tenant_id: str
     embedding: list[float]
     tier: str
     content: str
@@ -112,88 +114,133 @@ class _CacheEntry:
 
 
 class SemanticCache:
-    """Exact + semantic cosine-similarity cache (with optional Redis backing)."""
+    """Tenant-isolated, TTL-bounded semantic cosine-similarity cache."""
 
-    def __init__(self, threshold: float = 0.85, max_entries: int = 256) -> None:
+    def __init__(
+        self,
+        threshold: float = 0.85,
+        max_entries: int = 256,
+        ttl_s: float = 3600.0,
+    ) -> None:
         self.threshold = threshold
         self.max_entries = max_entries
+        self.ttl_s = ttl_s
         self._entries: list[_CacheEntry] = []
+        self._lock = threading.RLock()
 
-    def lookup(self, embedding: list[float], tier: str) -> _CacheEntry | None:
-        best: _CacheEntry | None = None
-        best_sim = -1.0
-        for entry in self._entries:
-            if entry.tier != tier:
-                continue
-            sim = _cosine_similarity(embedding, entry.embedding)
-            if sim >= self.threshold and sim > best_sim:
-                best_sim = sim
-                best = entry
-        return best
+    def _evict_expired(self, now: float) -> None:
+        if self.ttl_s <= 0:
+            self._entries.clear()
+            return
+        self._entries = [e for e in self._entries if (now - e.created_at) <= self.ttl_s]
 
-    def store(self, embedding: list[float], tier: str, content: str, model: str) -> None:
-        if len(self._entries) >= self.max_entries:
-            self._entries.pop(0)
-        self._entries.append(
-            _CacheEntry(
-                embedding=embedding,
-                tier=tier,
-                content=content,
-                model=model,
-                created_at=time.time(),
+    def lookup(
+        self,
+        embedding: list[float],
+        tier: str,
+        *,
+        tenant_id: str = "default",
+    ) -> _CacheEntry | None:
+        with self._lock:
+            now = time.time()
+            self._evict_expired(now)
+            best: _CacheEntry | None = None
+            best_sim = -1.0
+            for entry in self._entries:
+                if entry.tenant_id != tenant_id or entry.tier != tier:
+                    continue
+                sim = _cosine_similarity(embedding, entry.embedding)
+                if sim >= self.threshold and sim > best_sim:
+                    best_sim = sim
+                    best = entry
+            return best
+
+    def store(
+        self,
+        embedding: list[float],
+        tier: str,
+        content: str,
+        model: str,
+        *,
+        tenant_id: str = "default",
+    ) -> None:
+        with self._lock:
+            now = time.time()
+            self._evict_expired(now)
+            if len(self._entries) >= self.max_entries:
+                self._entries.pop(0)
+            self._entries.append(
+                _CacheEntry(
+                    tenant_id=tenant_id,
+                    embedding=embedding,
+                    tier=tier,
+                    content=content,
+                    model=model,
+                    created_at=now,
+                )
             )
-        )
 
     def clear(self) -> None:
-        self._entries.clear()
+        with self._lock:
+            self._entries.clear()
 
 
 @dataclass
 class BudgetLedger:
-    """In-process virtual-key USD budget ledger enforcing hard 429 caps."""
+    """Thread-safe virtual-key USD budget ledger enforcing hard 429 caps."""
 
     limits_usd: dict[str, float] = field(default_factory=dict)
     spend_usd: dict[str, float] = field(default_factory=dict)
+    _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
 
     def set_limit(self, virtual_key: str, max_budget_usd: float) -> None:
-        self.limits_usd[virtual_key] = max_budget_usd
-        self.spend_usd.setdefault(virtual_key, 0.0)
+        if max_budget_usd < 0.0:
+            raise ValueError("max_budget_usd must be non-negative")
+        with self._lock:
+            self.limits_usd[virtual_key] = max_budget_usd
+            self.spend_usd.setdefault(virtual_key, 0.0)
 
     def check(self, virtual_key: str) -> None:
-        if virtual_key not in self.limits_usd:
-            return
-        limit = self.limits_usd[virtual_key]
-        spent = self.spend_usd.get(virtual_key, 0.0)
-        if spent >= limit:
-            raise BudgetExceededError(virtual_key, spent, limit)
+        with self._lock:
+            if virtual_key not in self.limits_usd:
+                return
+            limit = self.limits_usd[virtual_key]
+            spent = self.spend_usd.get(virtual_key, 0.0)
+            if spent >= limit:
+                raise BudgetExceededError(virtual_key, spent, limit)
 
     def record_spend(self, virtual_key: str, cost_usd: float) -> float:
-        new_total = round(self.spend_usd.get(virtual_key, 0.0) + cost_usd, 8)
-        self.spend_usd[virtual_key] = new_total
-        return new_total
+        with self._lock:
+            new_total = round(self.spend_usd.get(virtual_key, 0.0) + max(0.0, cost_usd), 8)
+            self.spend_usd[virtual_key] = new_total
+            return new_total
 
 
 @dataclass
 class CircuitBreaker:
-    """Per-model circuit breaker with automatic fallback routing on 503 outages."""
+    """Thread-safe per-model circuit breaker with automatic fallback routing on 503 outages."""
 
     cooldown_s: float = 15.0
     opened_until: dict[str, float] = field(default_factory=dict)
+    _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
 
     def is_open(self, model: str) -> bool:
-        deadline = self.opened_until.get(model)
-        if deadline is None:
-            return False
-        if time.time() >= deadline:
-            self.opened_until.pop(model, None)
-            return False
-        return True
+        with self._lock:
+            deadline = self.opened_until.get(model)
+            if deadline is None:
+                return False
+            if time.time() >= deadline:
+                self.opened_until.pop(model, None)
+                return False
+            return True
 
     def trip(self, model: str) -> None:
-        self.opened_until[model] = time.time() + self.cooldown_s
+        with self._lock:
+            self.opened_until[model] = time.time() + self.cooldown_s
 
     def reset(self) -> None:
-        self.opened_until.clear()
+        with self._lock:
+            self.opened_until.clear()
 
 
 class GatewayProtocol(Protocol):
@@ -297,7 +344,7 @@ class GatewayClient:
                 t_cache = time.perf_counter()
                 try:
                     query_embedding = self.embed(last_user)[0]
-                    hit = self.cache.lookup(query_embedding, chosen_tier)
+                    hit = self.cache.lookup(query_embedding, chosen_tier, tenant_id=tenant_id)
                 except InferenceHTTPError:
                     hit = None
                 if hit is not None:
@@ -367,7 +414,13 @@ class GatewayClient:
             # 4. Record spend and populate semantic cache
             self.ledger.record_spend(active_key, result.cost_usd)
             if can_cache and query_embedding is not None and not result.cache_hit and result.content:
-                self.cache.store(query_embedding, chosen_tier, result.content, result.model)
+                self.cache.store(
+                    query_embedding,
+                    chosen_tier,
+                    result.content,
+                    result.model,
+                    tenant_id=tenant_id,
+                )
 
             span.attributes[conv.GEN_AI_RESPONSE_MODEL] = result.model
             span.attributes[conv.FINOPS_COST_USD] = result.cost_usd

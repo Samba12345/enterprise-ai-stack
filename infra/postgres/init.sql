@@ -34,6 +34,9 @@ CREATE INDEX IF NOT EXISTS idx_rag_chunks_tsv_gin
 CREATE INDEX IF NOT EXISTS idx_rag_chunks_roles_gin
     ON rag_chunks USING gin (allowed_roles);
 
+CREATE INDEX IF NOT EXISTS idx_rag_chunks_doc_id
+    ON rag_chunks (doc_id, chunk_index);
+
 -- SQL Reciprocal Rank Fusion (RRF) with MANDATORY ACL pre-filtering BEFORE ranking
 CREATE OR REPLACE FUNCTION hybrid_rrf_search(
     query_embedding vector(384),
@@ -110,7 +113,7 @@ AS $$
     FROM combined comb
     JOIN authorized_chunks c ON c.id = comb.id
     ORDER BY comb.rrf_score DESC
-    LIMIT match_limit;
+    LIMIT LEAST(GREATEST(match_limit, 1), 100);
 $$;
 
 -- ------------------------------------------------------------------------------
@@ -133,6 +136,9 @@ CREATE INDEX IF NOT EXISTS idx_memory_facts_active
     ON memory_facts (namespace, subject, predicate)
     WHERE valid_to IS NULL;
 
+CREATE INDEX IF NOT EXISTS idx_memory_facts_temporal
+    ON memory_facts (namespace, subject, predicate, valid_from DESC, valid_to);
+
 CREATE TABLE IF NOT EXISTS memory_audit_logs (
     event_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     namespace TEXT NOT NULL DEFAULT 'org',
@@ -146,3 +152,6 @@ CREATE TABLE IF NOT EXISTS memory_audit_logs (
 
 CREATE INDEX IF NOT EXISTS idx_memory_audit_logs_tsv_gin
     ON memory_audit_logs USING gin (tsv);
+
+CREATE INDEX IF NOT EXISTS idx_memory_audit_logs_session
+    ON memory_audit_logs (namespace, session_id, created_at DESC);

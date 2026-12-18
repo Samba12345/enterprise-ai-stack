@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -35,6 +36,14 @@ def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> floa
     in_rate, out_rate = MODEL_PRICING_USD_PER_1M.get(model, (0.50, 1.50))
     cost = (input_tokens * in_rate + output_tokens * out_rate) / 1_000_000.0
     return round(cost, 8)
+
+
+def safe_telemetry_preview(text: str, *, max_len: int = 200) -> str:
+    """Redact raw prompt/output payloads from OTel spans unless OTEL_CAPTURE_CONTENT=true."""
+    if os.getenv("OTEL_CAPTURE_CONTENT", "false").lower() in {"1", "true", "yes"}:
+        return text[:max_len]
+    digest = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:12]
+    return f"[redacted len={len(text)} sha256={digest}]"
 
 
 @dataclass

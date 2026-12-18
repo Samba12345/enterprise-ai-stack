@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import threading
 import urllib.request
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.simulator import StackSimulator
@@ -116,10 +118,10 @@ class StackRuntime:
 
 
 class ChatRequest(BaseModel):
-    prompt: str
-    thread_id: str | None = None
-    user_role: str = "member"
-    tenant_id: str = "default"
+    prompt: str = Field(..., min_length=1, max_length=8000)
+    thread_id: str | None = Field(default=None, max_length=128)
+    user_role: str = Field(default="member", max_length=32)
+    tenant_id: str = Field(default="default", max_length=64)
     max_steps: int = Field(default=6, ge=1, le=20)
     require_json: bool = False
     inject_503: bool = False
@@ -138,14 +140,14 @@ class ChatRequest(BaseModel):
 
 class HITLResumeRequest(BaseModel):
     approved: bool
-    reason: str = ""
+    reason: str = Field(default="", max_length=500)
 
 
 class LayerProbeRequest(BaseModel):
-    prompt: str = "How do I configure retry timeout CODE-504?"
-    user_role: str = "member"
+    prompt: str = Field(default="How do I configure retry timeout CODE-504?", min_length=1, max_length=8000)
+    user_role: str = Field(default="member", max_length=32)
     inject_503: bool = False
-    record_id: str = "REC-1001"
+    record_id: str = Field(default="REC-1001", min_length=1, max_length=64)
 
 
 def create_app(*, auto_embedded_mock: bool = True) -> FastAPI:
@@ -166,6 +168,30 @@ def create_app(*, auto_embedded_mock: bool = True) -> FastAPI:
         version="0.1.0",
         lifespan=lifespan,
     )
+    fault_lock = threading.Lock()
+
+    @api.middleware("http")
+    async def security_and_correlation_middleware(request: Request, call_next: Any) -> Any:
+        request_id = request.headers.get("x-request-id") or uuid.uuid4().hex
+        required_key = os.getenv("CONTROL_PLANE_API_KEY", "").strip()
+        if required_key and request.url.path.startswith("/api/"):
+            auth_header = request.headers.get("authorization", "")
+            token = auth_header.removeprefix("Bearer ").strip() if auth_header.startswith("Bearer ") else ""
+            if not token or not hmac.compare_digest(token, required_key):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Unauthorized", "request_id": request_id},
+                    headers={"X-Request-ID": request_id},
+                )
+
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = request_id
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     def _rt() -> StackRuntime:
         if "rt" not in runtime_holder:
@@ -177,6 +203,20 @@ def create_app(*, auto_embedded_mock: bool = True) -> FastAPI:
         if not WEB_INDEX_PATH.exists():
             return HTMLResponse("<h1>Web UI not found</h1>", status_code=404)
         return HTMLResponse(WEB_INDEX_PATH.read_text(encoding="utf-8"))
+
+    @api.get("/healthz")
+    def healthz() -> dict[str, str]:
+        return {"status": "alive"}
+
+    @api.get("/readyz")
+    def readyz() -> JSONResponse:
+        rt = _rt()
+        ready = _gateway_reachable(rt.gateway_config.gateway_url)
+        status_code = 200 if ready else 503
+        return JSONResponse(
+            status_code=status_code,
+            content={"status": "ready" if ready else "not_ready", "mode": rt.mode},
+        )
 
     @api.get("/health")
     def health() -> dict[str, Any]:
@@ -273,22 +313,33 @@ def create_app(*, auto_embedded_mock: bool = True) -> FastAPI:
         rt = _rt()
         extra_headers = {"X-Mock-Fail": "503"} if req.inject_503 else None
         if req.inject_503 and rt.mode == "embedded_mock":
-            mock_engine.set_fault("mock-reasoning", status_code=503, enabled=True)
-        try:
-            res = rt.orchestrator.run(
-                req.prompt,
-                thread_id=req.thread_id,
-                user_role=req.user_role,
-                tenant_id=req.tenant_id,
-                max_steps=req.max_steps,
-                require_json=req.require_json,
-                enabled_layers=req.enabled_layers,
-                extra_headers=extra_headers,
-            )
-            return res.to_dict()
-        finally:
-            if req.inject_503 and rt.mode == "embedded_mock":
-                mock_engine.reset_faults()
+            with fault_lock:
+                mock_engine.set_fault("mock-reasoning", status_code=503, enabled=True)
+                try:
+                    res = rt.orchestrator.run(
+                        req.prompt,
+                        thread_id=req.thread_id,
+                        user_role=req.user_role,
+                        tenant_id=req.tenant_id,
+                        max_steps=req.max_steps,
+                        require_json=req.require_json,
+                        enabled_layers=req.enabled_layers,
+                        extra_headers=extra_headers,
+                    )
+                    return res.to_dict()
+                finally:
+                    mock_engine.reset_faults()
+        res = rt.orchestrator.run(
+            req.prompt,
+            thread_id=req.thread_id,
+            user_role=req.user_role,
+            tenant_id=req.tenant_id,
+            max_steps=req.max_steps,
+            require_json=req.require_json,
+            enabled_layers=req.enabled_layers,
+            extra_headers=extra_headers,
+        )
+        return res.to_dict()
 
     @api.post("/api/hitl/{thread_id}/resume")
     def resume_hitl(thread_id: str, req: HITLResumeRequest) -> dict[str, Any]:

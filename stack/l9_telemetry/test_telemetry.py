@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import unittest
 
 from stack.l9_telemetry import conventions as conv
-from stack.l9_telemetry.telemetry import JsonLogFormatter, TelemetryManager, estimate_cost_usd
+from stack.l9_telemetry.telemetry import (
+    JsonLogFormatter,
+    TelemetryManager,
+    estimate_cost_usd,
+    safe_telemetry_preview,
+)
 
 
 class TestL9Telemetry(unittest.TestCase):
@@ -61,6 +67,21 @@ class TestL9Telemetry(unittest.TestCase):
         parsed = json.loads(formatter.format(record))
         self.assertEqual(parsed["message"], "Inference complete")
         self.assertEqual(parsed["trace_id"], "abc123")
+
+    def test_safe_telemetry_preview_redacts_by_default(self) -> None:
+        prev = os.environ.pop("OTEL_CAPTURE_CONTENT", None)
+        try:
+            redacted = safe_telemetry_preview("secret-token-12345")
+            self.assertTrue(redacted.startswith("[redacted len=18 sha256="))
+            self.assertNotIn("secret-token", redacted)
+
+            os.environ["OTEL_CAPTURE_CONTENT"] = "true"
+            self.assertEqual(safe_telemetry_preview("secret-token-12345"), "secret-token-12345")
+        finally:
+            if prev is None:
+                os.environ.pop("OTEL_CAPTURE_CONTENT", None)
+            else:
+                os.environ["OTEL_CAPTURE_CONTENT"] = prev
 
 
 if __name__ == "__main__":
