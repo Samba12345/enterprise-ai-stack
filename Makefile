@@ -58,7 +58,8 @@ test:
 		$(PYTHON) -m pytest -v; \
 	else \
 		$(PYTHON) -m unittest discover -s infra -t . -p "test_*.py" -v && \
-		$(PYTHON) -m unittest discover -s stack -t . -p "test_*.py" -v; \
+		$(PYTHON) -m unittest discover -s stack -t . -p "test_*.py" -v && \
+		$(PYTHON) -m unittest discover -s app -t . -p "test_*.py" -v; \
 	fi
 
 lint:
