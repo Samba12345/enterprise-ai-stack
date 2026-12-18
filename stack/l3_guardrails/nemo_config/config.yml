@@ -1,0 +1,20 @@
+models:
+  - type: main
+    engine: openai
+    model: fast-tier
+    parameters:
+      base_url: http://localhost:4000/v1
+
+rails:
+  input:
+    flows:
+      - mask pii presidio
+      - check prompt injection
+      - check llama guard safety
+  retrieval:
+    flows:
+      - scan retrieved chunks indirect injection
+  output:
+    flows:
+      - validate structured json schema
+      - check output safety

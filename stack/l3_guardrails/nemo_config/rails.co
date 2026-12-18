@@ -1,0 +1,23 @@
+define flow mask pii presidio
+  $user_message = execute presidio_mask(text=$user_message)
+
+define flow check prompt injection
+  $input_result = execute scan_direct_injection(text=$user_message)
+  if $input_result.blocked
+    bot refuse unsafe request
+    stop
+
+define flow check llama guard safety
+  $safety_result = execute llama_guard_check(text=$user_message)
+  if not $safety_result.safe
+    bot refuse unsafe request
+    stop
+
+define flow scan retrieved chunks indirect injection
+  $relevant_chunks = execute quarantine_poisoned_chunks(chunks=$relevant_chunks)
+
+define flow validate structured json schema
+  $bot_message = execute repair_json_output(text=$bot_message)
+
+define bot refuse unsafe request
+  "Request blocked by L3 Security Guardrail: unsafe or prompt-injection content detected."
