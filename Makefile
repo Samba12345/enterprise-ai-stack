@@ -47,7 +47,11 @@ simulate:
 	$(PYTHON) -m app.simulator
 
 eval:
-	$(PYTHON) -m pytest stack/l8_evals -v
+	@if $(PYTHON) -m pytest --version >/dev/null 2>&1; then \
+		$(PYTHON) -m pytest stack/l8_evals -v; \
+	else \
+		$(PYTHON) -m unittest discover -s stack/l8_evals -t . -p "test_*.py" -v; \
+	fi
 
 test:
 	@if $(PYTHON) -m pytest --version >/dev/null 2>&1; then \

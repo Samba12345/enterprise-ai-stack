@@ -282,9 +282,12 @@ class AgentOrchestrator:
                 sys_parts.append("[MEMORY_CONTEXT]\n" + "\n".join(state["memory_context"]))
             if state.get("rag_context"):
                 rag_lines = [
-                    f"[doc:{c['doc_id']}] {c['content']}" for c in state["rag_context"]
+                    f"[doc:{c['doc_id']}] {' '.join(str(c['content']).split())}"
+                    for c in state["rag_context"]
+                    if not c.get("quarantined")
                 ]
-                sys_parts.append("[RAG_CONTEXT]\n" + "\n".join(rag_lines))
+                if rag_lines:
+                    sys_parts.append("[RAG_CONTEXT]\n" + "\n".join(rag_lines))
             messages = [
                 {"role": "system", "content": "\n\n".join(sys_parts)},
                 {"role": "user", "content": state.get("sanitized_input", state["user_input"])},
