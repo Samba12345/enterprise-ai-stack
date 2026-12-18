@@ -10,7 +10,7 @@ from stack.l1_inference.client import InferenceConfig, OpenAICompatibleClient
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="L1 OpenAI-compatible inference CLI")
-    parser.add_argument("--prompt", default="How do I resolve ERR-504?", help="User prompt")
+    parser.add_argument("--prompt", default="Summarize retry timeout configuration CODE-504", help="User prompt")
     parser.add_argument("--model", default=None, help="Target model alias")
     parser.add_argument("--stream", action="store_true", help="Use SSE streaming")
     args = parser.parse_args()

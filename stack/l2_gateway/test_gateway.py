@@ -52,7 +52,7 @@ class TestL2Gateway(unittest.TestCase):
     def test_tier_routing_selection(self) -> None:
         self.assertEqual(select_tier([{"role": "user", "content": "Hello"}]), "fast")
         self.assertEqual(
-            select_tier([{"role": "user", "content": "Analyze the root cause of ERR-504"}]),
+            select_tier([{"role": "user", "content": "Analyze the root cause of CODE-504"}]),
             "reasoning",
         )
         self.assertEqual(
@@ -62,14 +62,14 @@ class TestL2Gateway(unittest.TestCase):
 
     def test_semantic_cache_hit_on_paraphrase(self) -> None:
         first = self.gateway.complete(
-            [{"role": "user", "content": "How do I fix ERR-504 gateway timeout?"}],
+            [{"role": "user", "content": "How do I configure retry timeout CODE-504?"}],
             tier="fast",
         )
         self.assertFalse(first.cache_hit)
         self.assertGreater(first.total_tokens, 0)
 
         second = self.gateway.complete(
-            [{"role": "user", "content": "Steps to resolve ERR-504 timeout error"}],
+            [{"role": "user", "content": "Steps to configure retry timeout CODE-504 policy"}],
             tier="fast",
         )
         self.assertTrue(second.cache_hit)
@@ -80,7 +80,7 @@ class TestL2Gateway(unittest.TestCase):
     def test_circuit_breaker_failover_on_503(self) -> None:
         server_engine.set_fault("mock-reasoning", status_code=503, enabled=True)
         res = self.gateway.complete(
-            [{"role": "user", "content": "Analyze the distributed latency spike"}],
+            [{"role": "user", "content": "Analyze multi-step policy evaluation"}],
             tier="reasoning",
             bypass_cache=True,
         )
@@ -91,16 +91,14 @@ class TestL2Gateway(unittest.TestCase):
         vkey = "sk-tenant-tiny-cap"
         self.gateway.ledger.set_limit(vkey, max_budget_usd=0.000001)
 
-        # First call succeeds and spends > $0.000001
         first = self.gateway.complete(
-            [{"role": "user", "content": "Analyze database index fragmentation in detail"}],
+            [{"role": "user", "content": "Analyze system partitioning strategy in detail"}],
             tier="reasoning",
             virtual_key=vkey,
             bypass_cache=True,
         )
         self.assertGreater(first.cost_usd, 0.000001)
 
-        # Second call exceeds cap and raises 429 Budget Exceeded
         with self.assertRaises(BudgetExceededError) as ctx:
             self.gateway.complete(
                 [{"role": "user", "content": "Another request"}],

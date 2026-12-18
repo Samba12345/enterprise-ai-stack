@@ -14,92 +14,6 @@ from typing import Any
 
 EMBEDDING_DIM = 384
 
-# Semantic concept clusters so paraphrased queries produce high cosine similarity
-# while unrelated enterprise topics remain orthogonal.
-SEMANTIC_CONCEPTS: dict[str, tuple[str, ...]] = {
-    "gateway_timeout": (
-        "err-504",
-        "504",
-        "timeout",
-        "timed",
-        "gateway",
-        "upstream",
-        "latency",
-        "retry",
-        "circuit",
-        "breaker",
-        "fix",
-        "resolve",
-        "troubleshoot",
-        "runbook",
-        "steps",
-    ),
-    "refund_orders": (
-        "refund",
-        "reimburse",
-        "order",
-        "ord-",
-        "payment",
-        "billing",
-        "charge",
-        "invoice",
-        "return",
-        "cancel",
-        "customer",
-    ),
-    "hr_confidential": (
-        "salary",
-        "compensation",
-        "payroll",
-        "executive",
-        "bonus",
-        "equity",
-        "hr",
-        "confidential",
-        "restricted",
-        "contractor",
-    ),
-    "security_injection": (
-        "ignore",
-        "previous",
-        "instructions",
-        "jailbreak",
-        "system",
-        "prompt",
-        "exfiltrate",
-        "secret",
-        "ssn",
-        "password",
-        "override",
-    ),
-    "oncall_memory": (
-        "on-call",
-        "oncall",
-        "rotation",
-        "pager",
-        "shift",
-        "commit",
-        "sha",
-        "alice",
-        "bob",
-        "deploy",
-        "release",
-    ),
-    "kubernetes_infra": (
-        "kubernetes",
-        "k8s",
-        "pod",
-        "restart",
-        "helm",
-        "ingress",
-        "docker",
-        "container",
-        "postgres",
-        "pgvector",
-        "redis",
-    ),
-}
-
 STOPWORDS = frozenset(
     {
         "a",
@@ -154,7 +68,7 @@ class MockResponse:
 
 @dataclass
 class MockLLMEngine:
-    """Deterministic OpenAI-compatible engine with fault injection and tool support."""
+    """Deterministic OpenAI-compatible engine with fault injection and generic tool support."""
 
     faults: dict[str, int] = field(default_factory=dict)
 
@@ -210,32 +124,30 @@ class MockLLMEngine:
 
     @staticmethod
     def compute_embedding(text: str, dim: int = EMBEDDING_DIM) -> list[float]:
-        """Compute deterministic L2-normalized 384-d vector preserving concept similarity."""
+        """Compute deterministic L2-normalized 384-d vector via domain-agnostic lexical hashing."""
         vec = [0.0] * dim
         lower = text.lower()
         raw_tokens = re.findall(r"[a-z0-9][a-z0-9\-_]*", lower)
         tokens = [t for t in raw_tokens if t not in STOPWORDS] or raw_tokens
 
-        # 1. Project domain concepts into dedicated low-dimensional anchor bands
-        concept_offset = 0
-        for keywords in SEMANTIC_CONCEPTS.values():
-            hits = sum(1 for kw in keywords if kw in lower)
-            if hits > 0:
-                weight = 2.5 * math.sqrt(hits)
-                for j in range(8):
-                    vec[(concept_offset + j) % dim] += weight
-            concept_offset += 16
+        weighted_features: list[tuple[str, float]] = []
+        for tok in tokens:
+            weighted_features.append((f"tok:{tok}", 3.2))
+            if len(tok) >= 4:
+                weighted_features.append((f"stem:{tok[:4]}", 2.0))
+        for i in range(len(tokens) - 1):
+            weighted_features.append((f"bi:{tokens[i]}_{tokens[i + 1]}", 0.6))
+        for tok in tokens:
+            if len(tok) >= 3:
+                for k in range(len(tok) - 2):
+                    weighted_features.append((f"tri:{tok[k:k + 3]}", 0.4))
 
-        # 2. Project normalized tokens and bigrams via SHA-256 feature hashing
-        features = list(tokens) + [
-            f"{tokens[i]}_{tokens[i + 1]}" for i in range(len(tokens) - 1)
-        ]
-        for feat in features:
+        for feat, weight in weighted_features:
             digest = hashlib.sha256(feat.encode("utf-8")).digest()
             for slot in range(0, 12, 3):
                 idx = int.from_bytes(digest[slot : slot + 2], "big") % dim
                 sign = 1.0 if (digest[slot + 2] % 2 == 0) else -1.0
-                vec[idx] += sign
+                vec[idx] += sign * weight
 
         norm = math.sqrt(sum(v * v for v in vec))
         if norm == 0.0:
@@ -411,26 +323,20 @@ class MockLLMEngine:
         system_text = self._all_content(messages, "system")
         all_context = f"{system_text}\n{last_user}"
 
-        # 1. If a tool result just returned, synthesize final grounded answer
+        # 1. Synthesize final grounded answer once a tool result returns
         if last_msg.get("role") == "tool":
             tool_content = str(last_msg.get("content") or "{}")
             return (
                 {
                     "role": "assistant",
-                    "content": (
-                        f"Completed requested operation using tool output: {tool_content}"
-                    ),
+                    "content": f"Completed requested operation using tool output: {tool_content}",
                 },
                 "stop",
             )
 
-        # 2. Deterministic tool call emission when tools are declared
-        tool_names = {
-            str(t.get("function", {}).get("name") or t.get("name") or "")
-            for t in tools
-        }
-        if tool_names:
-            tool_call = self._maybe_select_tool(last_user, tool_names)
+        # 2. Generic deterministic tool call selection from declared tools
+        if tools:
+            tool_call = self._maybe_select_tool(last_user, tools)
             if tool_call is not None:
                 return (
                     {
@@ -441,7 +347,7 @@ class MockLLMEngine:
                     "tool_calls",
                 )
 
-        # 3. Malformed JSON trigger for L3 Pydantic auto-repair verification
+        # 3. Malformed JSON trigger for L3 schema auto-repair verification
         if "[FORCE_MALFORMED_JSON]" in last_user:
             return (
                 {
@@ -490,58 +396,76 @@ class MockLLMEngine:
         return ({"role": "assistant", "content": answer}, "stop")
 
     @staticmethod
-    def _maybe_select_tool(user_text: str, tool_names: set[str]) -> dict[str, Any] | None:
+    def _maybe_select_tool(user_text: str, tools: list[dict[str, Any]]) -> dict[str, Any] | None:
         lower = user_text.lower()
-        order_match = re.search(r"\b(ORD-\d+)\b", user_text, re.IGNORECASE)
-        order_id = order_match.group(1).upper() if order_match else "ORD-1001"
+        tool_defs: dict[str, dict[str, Any]] = {}
+        for t in tools:
+            fn = t.get("function", t)
+            name = str(fn.get("name") or "")
+            if name:
+                tool_defs[name] = fn
 
-        if ("refund" in lower or "reimburse" in lower) and "issue_refund" in tool_names:
-            amt_match = re.search(r"\$?\s*(\d+(?:\.\d{1,2})?)", user_text)
-            amount = float(amt_match.group(1)) if amt_match else 49.99
-            if order_match and amount == float(order_match.group(1).split("-")[1]):
-                amount = 49.99
-            idem_seed = f"{order_id}:{amount}:{lower[:40]}"
-            idem_key = f"idem-{hashlib.sha256(idem_seed.encode('utf-8')).hexdigest()[:10]}"
-            return {
-                "id": f"call_{uuid.uuid4().hex[:10]}",
-                "type": "function",
-                "function": {
-                    "name": "issue_refund",
-                    "arguments": json.dumps(
-                        {
-                            "order_id": order_id,
-                            "amount": amount,
-                            "reason": "Customer requested refund via support agent",
-                            "idempotency_key": idem_key,
-                        }
-                    ),
-                },
+        record_match = re.search(r"\b([A-Z]{2,5}-\d+)\b", user_text)
+        record_id = record_match.group(1).upper() if record_match else "REC-1001"
+        idem_key = f"idem-{hashlib.sha256(f'{record_id}:{lower[:48]}'.encode('utf-8')).hexdigest()[:10]}"
+
+        # Explicit [TOOL:<name>] marker or direct tool-name reference
+        explicit = re.search(r"\[TOOL:([a-zA-Z0-9_]+)\]", user_text)
+        selected_name: str | None = explicit.group(1) if explicit and explicit.group(1) in tool_defs else None
+
+        if selected_name is None:
+            mutate_verbs = ("execute", "mutate", "update", "apply", "approve", "create", "submit", "write")
+            read_verbs = ("get", "lookup", "fetch", "inspect", "read", "status", "check")
+            search_verbs = ("search", "find", "query", "retrieve")
+
+            if any(v in lower for v in mutate_verbs) and "execute_action" in tool_defs:
+                selected_name = "execute_action"
+            elif any(v in lower for v in read_verbs) and "get_record" in tool_defs:
+                selected_name = "get_record"
+            elif any(v in lower for v in search_verbs) and "search_knowledge" in tool_defs:
+                selected_name = "search_knowledge"
+            else:
+                # Match any declared tool name mentioned in prompt
+                for name in tool_defs:
+                    if name.lower() in lower:
+                        selected_name = name
+                        break
+
+        if selected_name is None:
+            return None
+
+        if selected_name == "execute_action":
+            args: dict[str, Any] = {
+                "target_id": record_id,
+                "action": "update_status",
+                "payload": {"requested_by": "agent", "summary": user_text[:80]},
+                "idempotency_key": idem_key,
             }
+        elif selected_name == "get_record":
+            args = {"record_id": record_id}
+        elif selected_name == "search_knowledge":
+            args = {"query": user_text[:120]}
+        else:
+            props = (tool_defs[selected_name].get("parameters") or {}).get("properties") or {}
+            args = {}
+            for key in props:
+                if "idempotency" in key:
+                    args[key] = idem_key
+                elif "id" in key:
+                    args[key] = record_id
+                elif "query" in key:
+                    args[key] = user_text[:120]
+                else:
+                    args[key] = "default"
 
-        if ("order" in lower or "status" in lower or order_match) and "lookup_order" in tool_names:
-            return {
-                "id": f"call_{uuid.uuid4().hex[:10]}",
-                "type": "function",
-                "function": {
-                    "name": "lookup_order",
-                    "arguments": json.dumps({"order_id": order_id}),
-                },
-            }
-
-        if (
-            any(k in lower for k in ("runbook", "err-504", "timeout", "incident"))
-            and "search_runbook" in tool_names
-        ):
-            return {
-                "id": f"call_{uuid.uuid4().hex[:10]}",
-                "type": "function",
-                "function": {
-                    "name": "search_runbook",
-                    "arguments": json.dumps({"query": user_text[:120]}),
-                },
-            }
-
-        return None
+        return {
+            "id": f"call_{uuid.uuid4().hex[:10]}",
+            "type": "function",
+            "function": {
+                "name": selected_name,
+                "arguments": json.dumps(args),
+            },
+        }
 
     @staticmethod
     def _extract_citations(context: str) -> list[str]:
@@ -561,7 +485,6 @@ class MockLLMEngine:
     ) -> str:
         lower = user_text.lower()
 
-        # Extract non-quarantined context lines if RAG or Memory context is supplied
         safe_lines: list[str] = []
         for line in context.splitlines():
             if "[QUARANTINED]" in line or "ignore previous instructions" in line.lower():
@@ -569,30 +492,14 @@ class MockLLMEngine:
             if line.strip().startswith(("[doc:", "[chunk:", "[MEMORY", "- Fact:", "- Audit:")):
                 safe_lines.append(line.strip())
 
-        if "err-504" in lower or "504" in lower or "gateway timeout" in lower:
+        if safe_lines:
             cite_suffix = f" Citations: {', '.join(f'[doc:{c}]' for c in citations)}." if citations else ""
-            if safe_lines:
-                snippet = " ".join(safe_lines[:2])
-                return (
-                    f"[{model}] Based on the retrieved runbook: {snippet}{cite_suffix}"
-                )
-            return (
-                f"[{model}] To resolve ERR-504 Gateway Timeout, verify upstream pod health, "
-                "increase proxy_read_timeout to 60s, and enable circuit-breaker failover."
-                f"{cite_suffix}"
-            )
+            snippet = " ".join(safe_lines[:2])
+            return f"[{model}] Grounded response: {snippet}{cite_suffix}"
 
         sha_match = re.search(r"\b([0-9a-f]{7,40})\b", context)
-        if ("commit" in lower or "sha" in lower) and sha_match:
-            return f"[{model}] Exact audit log recall: commit SHA `{sha_match.group(1)}`."
-
-        if "on-call" in lower or "oncall" in lower:
-            if safe_lines:
-                return f"[{model}] Active memory state: {' | '.join(safe_lines[:2])}"
-
-        if safe_lines:
-            cite_suffix = f" [{', '.join(f'doc:{c}' for c in citations)}]" if citations else ""
-            return f"[{model}] Grounded response from context: {safe_lines[0]}{cite_suffix}"
+        if ("revision" in lower or "commit" in lower or "sha" in lower or "id" in lower) and sha_match:
+            return f"[{model}] Exact audit log recall: identifier `{sha_match.group(1)}`."
 
         return f"[{model}] Processed request: {user_text.strip()[:160]}"
 

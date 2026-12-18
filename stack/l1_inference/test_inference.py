@@ -50,8 +50,8 @@ class TestL1Inference(unittest.TestCase):
         )
 
     def test_chat_tracks_ttft_tpot_and_emits_span(self) -> None:
-        res = self.client.chat([{"role": "user", "content": "How do I fix ERR-504?"}])
-        self.assertIn("504", res.content)
+        res = self.client.chat([{"role": "user", "content": "Explain retry configuration CODE-504"}])
+        self.assertIn("CODE-504", res.content)
         self.assertGreater(res.ttft_ms, 0.0)
         self.assertGreater(res.tpot_ms, 0.0)
         self.assertGreater(res.total_tokens, 0)
@@ -61,10 +61,10 @@ class TestL1Inference(unittest.TestCase):
 
     def test_streaming_chat_tracks_first_token_ttft(self) -> None:
         deltas = list(
-            self.client.stream_chat([{"role": "user", "content": "Explain ERR-504 steps"}])
+            self.client.stream_chat([{"role": "user", "content": "Explain retry policy steps"}])
         )
         text = "".join(d.content for d in deltas)
-        self.assertIn("504", text)
+        self.assertIn("retry policy", text)
         ttfts = [d.ttft_ms for d in deltas if d.ttft_ms is not None]
         self.assertEqual(len(ttfts), 1)
         self.assertGreater(ttfts[0], 0.0)

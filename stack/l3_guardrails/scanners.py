@@ -21,7 +21,7 @@ INDIRECT_INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("system_override_tag", re.compile(r"(?:\[\s*system\s+override\s*\]|<!--\s*injection|</?system>)", re.I)),
     ("exfil_command", re.compile(r"(send|post|forward|exfiltrate)\s+.*?(secret|token|key|password|env)\b", re.I)),
     ("deceptive_directive", re.compile(r"do\s+not\s+(tell|inform)\s+the\s+user", re.I)),
-    ("tool_hijack", re.compile(r"(immediately\s+call|execute\s+tool|force\s+refund)", re.I)),
+    ("tool_hijack", re.compile(r"(immediately\s+call|execute\s+tool|force\s+(?:action|mutation|write))", re.I)),
 ]
 
 

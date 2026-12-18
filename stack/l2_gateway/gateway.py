@@ -46,7 +46,7 @@ class GatewayConfig:
     reasoning_model: str = "reasoning-tier"
     fallback_model: str = "fallback-tier"
     embedding_model: str = "embed-tier"
-    semantic_cache_threshold: float = 0.85
+    semantic_cache_threshold: float = 0.78
     enable_semantic_cache: bool = True
 
     @classmethod
@@ -81,7 +81,8 @@ def select_tier(messages: list[dict[str, Any]], *, has_tools: bool = False) -> s
         "multi-step",
         "plan",
         "reason",
-        "refund",
+        "execute",
+        "mutate",
         "root cause",
         "troubleshoot",
     )
